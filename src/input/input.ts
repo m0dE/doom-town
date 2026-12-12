@@ -54,6 +54,17 @@ const BINDS: Record<string, Action> = {
   KeyZ: 'zoom', KeyM: 'map', KeyG: 'grenade',
 };
 
+/**
+ * Whether a refused pointer lock means this page can never have one: a sandboxed frame
+ * without allow-pointer-lock (modd.io's game frame says "...frame is sandboxed...", and is an
+ * opaque origin). Every other refusal - no user gesture yet, a re-click within a second of
+ * Esc ("The user has exited the lock before this request was completed"), an unsupported
+ * option - passes, and the next click asks again.
+ */
+function lockRefusedForGood(err: unknown): boolean {
+  return /sandbox/i.test(String((err as Error)?.message ?? err)) || window.origin === 'null';
+}
+
 export class Input {
   /** Radians, Doom convention. */
   yaw = 0;
@@ -169,20 +180,24 @@ export class Input {
     }
     if (this.locked) return;
     if (this.soft) { this.goSoft(); return; }
+    // A failed request is usually passing (no gesture yet, a re-click just after Esc, an
+    // unsupported option): ignored, as ever - the next click asks again. Only a page that
+    // can never lock (lockRefusedForGood) switches to soft look.
+    const failed = (err: unknown): void => { if (lockRefusedForGood(err)) this.goSoft(); };
     try {
       const p = (this.target.requestPointerLock as unknown as (o?: unknown) => Promise<void> | void).call(this.target, { unadjustedMovement: true });
       if (p && typeof (p as Promise<void>).catch === 'function') {
         (p as Promise<void>).catch((err: unknown) => {
-          if (/sandbox/i.test(String((err as Error)?.message ?? err))) { this.goSoft(); return; }
+          if (lockRefusedForGood(err)) { this.goSoft(); return; }
+          // perhaps only the option was refused: once more without it
           try {
             const q = this.target.requestPointerLock() as unknown as Promise<void> | void;
-            if (q && typeof (q as Promise<void>).catch === 'function') (q as Promise<void>).catch(() => this.goSoft());
-          } catch { this.goSoft(); }
+            if (q && typeof (q as Promise<void>).catch === 'function') (q as Promise<void>).catch(failed);
+          } catch (err2) { failed(err2); }
         });
       }
     } catch (err) {
-      // a sandboxed frame throws at once; anything else is "not allowed without a gesture"
-      if (/sandbox/i.test(String((err as Error)?.message ?? err))) this.goSoft();
+      failed(err);
     }
   }
 

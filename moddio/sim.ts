@@ -14,8 +14,10 @@
  *
  * Inputs HOLD on moddio (a client sends one only when it changes), whereas Doom's
  * ticcmd is per tic. So the one-shot buttons - a weapon number, next / previous
- * weapon - count only on the tic their input arrives; the held ones (fire, use, jump)
- * stay down until the next input lifts them.
+ * weapon - carry a pulse number `q` that the client bumps once per press: a pulse
+ * counts on the one tic its `q` first arrives, however many later inputs still carry
+ * it (a movement key changing the input does not press it again). The held buttons
+ * (fire, use, jump) stay down until the next input lifts them.
  *
  * The mode is Deathmatch: 64 marines (bots fill every empty slot, a joining player
  * takes a bot's place), FreeDM's six largest maps in rotation, 10-minute matches.
@@ -135,6 +137,8 @@ export interface DoomTownState {
   cmds: Record<string, Cmd>;
   /** slot → one-shot buttons waiting for the next tic */
   pulse: Record<string, number>;
+  /** slot → the pulse number (input `q`) last seen: a pulse counts once */
+  pq: Record<string, number>;
 }
 
 /** What the page draws (moddio/net.ts reads it): the world's views, base64 Int32Arrays. */
@@ -157,13 +161,14 @@ const slotOf = (s: DoomTownState, id: string): number => (id ? s.ids.indexOf(id)
 
 export default defineSim({
   name: 'doom-town',
-  version: '1',
+  version: '2',
   tickRate: 35,
   maxPlayers: MAX_PLAYERS,
   predict: 'self',
   physics: doomsim,
-  // a: angle (BAM >> 16), p: pitch, f: forward move, s: side move, b: buttons
-  input: { a: 'u16', p: 'i16', f: 'i8', s: 'i8', b: 'u16' },
+  // a: angle (BAM >> 16), p: pitch, f: forward move, s: side move, b: buttons,
+  // q: the pulse number, bumped by the client once per one-shot press
+  input: { a: 'u16', p: 'i16', f: 'i8', s: 'i8', b: 'u16', q: 'u8' },
 
   init(ctx): DoomTownState {
     const e = load();
@@ -178,7 +183,7 @@ export default defineSim({
     e.dealloc(ptr, cfg.byteLength + 4);
     if (h <= 0) throw new Error(`doom-town: world_new_cfg failed (${h})`);
     ctx.physics.h = h;
-    return { ids: new Array<string>(SLOTS).fill(''), names: {}, cmds: {}, pulse: {} };
+    return { ids: new Array<string>(SLOTS).fill(''), names: {}, cmds: {}, pulse: {}, pq: {} };
   },
 
   join(state, id, ctx, info) {
@@ -194,7 +199,10 @@ export default defineSim({
 
   reconnect(state, id, ctx) {
     const slot = slotOf(state, id);
-    if (slot >= 0) load().world_human_join(ctx.physics.h, slot);
+    if (slot < 0) return;
+    // a reloaded client numbers its pulses from 0 again
+    delete state.pq[slot];
+    load().world_human_join(ctx.physics.h, slot);
   },
 
   disconnect(state, id, ctx) {
@@ -210,6 +218,7 @@ export default defineSim({
     state.ids[slot] = '';
     delete state.cmds[slot];
     delete state.pulse[slot];
+    delete state.pq[slot];
   },
 
   onInput(state, id, input) {
@@ -220,7 +229,11 @@ export default defineSim({
     if (((b >> 4) & 15) > 9) b &= ~0xf0;
     const f = Math.max(-50, Math.min(50, input.f)), sd = Math.max(-40, Math.min(40, input.s));
     state.cmds[slot] = [input.a & 0xffff, input.p, f, sd, b & ~PULSE];
-    if (b & PULSE) state.pulse[slot] = b & PULSE;
+    // a new pulse number is a new press; the same one again is the press already counted
+    if (state.pq[slot] !== input.q) {
+      state.pq[slot] = input.q;
+      if (b & PULSE) state.pulse[slot] = b & PULSE;
+    }
   },
 
   step(state, ctx) {

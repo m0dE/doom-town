@@ -12,9 +12,8 @@ import { decodeI32 } from './b64.js';
 import type { DoomView } from './sim.js';
 import type { GameNet, NetHooks, RenderTimes, TickData } from '../src/net/types.js';
 
-/** One-shot buttons (moddio/sim.ts PULSE): held in the sampled input long enough to reach a beat. */
+/** One-shot buttons (moddio/sim.ts PULSE): sent with a pulse number the sim counts once. */
 const PULSE = 0xf0 | (1 << 8) | (1 << 9);
-const PULSE_MS = 45;
 const EMPTY = new Int32Array(0);
 
 function tickData(v: DoomView): TickData {
@@ -47,8 +46,9 @@ function tickData(v: DoomView): TickData {
 export class ModdioNet implements GameNet {
   private game: WorkerGame<DoomView> | null = null;
   private status = 'Connecting';
-  private latch = 0;
-  private latchUntil = 0;
+  /** the last one-shot press and its number (input `q`), kept in every input until the next press */
+  private pulse = 0;
+  private pulseSeq = 0;
   private stopChat: (() => void) | null = null;
   readonly offline = false;
   readonly appMessages = false;
@@ -64,14 +64,17 @@ export class ModdioNet implements GameNet {
   get frame(): number { return this.game?.frame ?? -1; }
   get roundTripMs(): number | null { return this.game?.inspect().report.pingMs ?? null; }
 
-  /** The cmd as the sim's input shape; a weapon key or wheel step is held PULSE_MS so a beat carries it. */
-  private sample(): { a: number; p: number; f: number; s: number; b: number } {
+  /**
+   * The cmd as the sim's input shape. Input.cmd() reports a weapon key or wheel step once;
+   * the input is sampled every few ms but sent only at the worker's beat, so the press is
+   * kept in the input with a new pulse number until the next press. The sim counts a pulse
+   * on the first input with its number only, so later inputs carrying it (a movement key
+   * changing the input meanwhile) never press it again, and no beat can miss it.
+   */
+  private sample(): { a: number; p: number; f: number; s: number; b: number; q: number } {
     const c = this.hooks.makeInput();
-    const now = performance.now();
-    if (c.buttons & PULSE) { this.latch = c.buttons & PULSE; this.latchUntil = now + PULSE_MS; }
-    let b = c.buttons & ~PULSE;
-    if (now < this.latchUntil) b |= this.latch;
-    return { a: c.angle & 0xffff, p: c.pitch, f: c.forward, s: c.side, b };
+    if (c.buttons & PULSE) { this.pulse = c.buttons & PULSE; this.pulseSeq = (this.pulseSeq + 1) & 0xff; }
+    return { a: c.angle & 0xffff, p: c.pitch, f: c.forward, s: c.side, b: (c.buttons & ~PULSE) | this.pulse, q: this.pulseSeq };
   }
 
   async start(): Promise<void> {

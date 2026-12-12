@@ -12,9 +12,9 @@
     "types": ["vite/client"],
     "baseUrl": ".",
     "paths": {
-      "@moddio/*": ["../node_modules/moddio/sdk/node_modules/@moddio/*/src/index.ts"],
-      "@moddio/client/browser": ["../node_modules/moddio/sdk/node_modules/@moddio/client/src/browser.ts"],
-      "@moddio/sim/hash": ["../node_modules/moddio/sdk/node_modules/@moddio/sim/src/hash.ts"]
+      "@moddio/*": ["./node_modules/moddio/sdk/node_modules/@moddio/*/src/index.ts"],
+      "@moddio/client/browser": ["./node_modules/moddio/sdk/node_modules/@moddio/client/src/browser.ts"],
+      "@moddio/sim/hash": ["./node_modules/moddio/sdk/node_modules/@moddio/sim/src/hash.ts"]
     }
   },
   "include": ["*.ts", "client/*.ts"]

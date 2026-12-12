@@ -1,0 +1,10 @@
+{
+  "name": "doom-town-moddio",
+  "private": true,
+  "description": "Doom Town's modd.io build tools. Kept apart from the main project: moddio brings isolated-vm, a native addon that needs Node 22+.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "devDependencies": {
+    "moddio": "0.14.0"
+  }
+}

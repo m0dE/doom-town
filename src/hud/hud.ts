@@ -7,7 +7,7 @@
  * factor `k` that follows the window height. Screen tints (damage red, pickup
  * gold) are the renderer's, from the frame it is handed - not drawn here.
  */
-import './hud.css';
+// hud.css is imported by the page's entry (src/main.ts; moddio/client/style.css on modd.io)
 import type { Gfx } from './gfx.js';
 import { DoomFont } from './font.js';
 import { StatusBar, WEAPON_AMMO } from './statusbar.js';

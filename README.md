@@ -33,9 +33,16 @@ npm run fetch && npm run pak   # rebuild public/freedm-lite.wad from FreeDM
 npm run export       # the build to upload to arrr.fun
 npm run export:indiefun   # the indie.fun build: same game + the indie.fun SDK
 INDIE_DEPLOY_KEY=idk_… npm run deploy:indiefun   # build it and publish it to indie.fun
+npm run moddio:dev       # the modd.io build (moddio/) on a local room; needs Node 22+
+npm run moddio:publish   # test it and publish it to modd.io (npx moddio login first)
 ```
 
 How the parts fit is in [DESIGN.md](DESIGN.md).
+
+The modd.io build lives in `moddio/`: the same sim and client, with the moddio SDK as the
+network. Its tooling (`moddio`, which installs the native `isolated-vm`) is a dependency of
+`moddio/package.json` only, installed by `npm run moddio:prepare`, so the main project's
+install and the arrr.fun / indie.fun builds don't need it.
 
 ## Mods
 

@@ -20,7 +20,7 @@
  * touchstart is cancelled, so the browser neither scrolls, zooms, long-presses nor
  * makes compatibility mouse events out of it.
  */
-import './touch.css';
+// touch.css is imported by the page's entry (src/main.ts; moddio/client/style.css on modd.io)
 import type { Input, Action } from './input.js';
 import type { Gfx } from '../hud/gfx.js';
 

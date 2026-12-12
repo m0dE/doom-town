@@ -15,7 +15,11 @@
     "mods": "node tools/mods/pack.mjs",
     "mod:check": "node tools/mods/check.mjs",
     "export:indiefun": "node tools/export.mjs --platform=indiefun",
-    "deploy:indiefun": "node tools/deploy-indiefun.mjs"
+    "deploy:indiefun": "node tools/deploy-indiefun.mjs",
+    "moddio:prepare": "tsx tools/moddio/prepare.mts && npm --prefix moddio ci --no-audit --no-fund",
+    "moddio:dev": "npm run moddio:prepare && cd moddio && npx moddio dev",
+    "moddio:test": "npm run moddio:prepare && cd moddio && npx moddio test",
+    "moddio:publish": "npm run moddio:prepare && cd moddio && npx moddio publish --public"
   },
   "dependencies": {
     "arrr-network": "file:vendor/arrr-network-2.3.0.tgz",

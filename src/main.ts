@@ -11,6 +11,8 @@
  * code are all fetched, so Play is instant.
  */
 import './menu/menu.css';
+import './hud/hud.css';
+import './input/touch.css';
 import { prefetch, loadWad, onAssetProgress, setLocalMod } from './game/assets.js';
 import { installedMods, registerMod } from './mods/index.js';
 import { readModInfo, MOD_MODES } from './mods/modinfo.js';

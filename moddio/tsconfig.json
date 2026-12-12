@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker.ImportScripts"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@moddio/*": ["../node_modules/moddio/sdk/node_modules/@moddio/*/src/index.ts"],
+      "@moddio/client/browser": ["../node_modules/moddio/sdk/node_modules/@moddio/client/src/browser.ts"],
+      "@moddio/sim/hash": ["../node_modules/moddio/sdk/node_modules/@moddio/sim/src/hash.ts"]
+    }
+  },
+  "include": ["*.ts", "client/*.ts"]
+}

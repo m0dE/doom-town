@@ -18,12 +18,12 @@
  * (so a shot is heard on the click), once per frame however often a rollback
  * replays it; everything else off confirmed frames, once each.
  */
-import { lockstep, type IdentitySession } from 'arrr-network';
+import type { IdentitySession } from 'arrr-network';
 import { fetchMapArt, fetchModWad, loadSim, loadSimMaps, loadWad, mapWad } from './assets.js';
 import { readModInfo } from '../mods/modinfo.js';
 import { attachInfo } from '../mods/index.js';
 import { Wad as WadFile } from '../wad/index.js';
-import { createDoomApp, encodeCmd, type DoomApp, type DoomState } from '../sim/doomsim.js';
+import { createDoomApp, type Cmd, type DoomApp } from '../sim/doomsim.js';
 import {
   EVENT_WORDS, EV_SPAWN, EV_MATCH_END, EV_MATCH_START, EV_OBITUARY, EV_PICKUP, EV_SOUND, EV_SWITCH,
   EV_MAP_CHANGE, EV_ROUND_START, EV_ROUND_END, EV_POINT_CAPTURED, EV_TICKETS_LOW, EV_BOSS_SPAWN, EV_BOSS_KILLED,
@@ -39,8 +39,8 @@ import { pointState, type MinimapState } from '../hud/minimap.js';
 import { TICRATE } from '../sim/map.js';
 import { ROTATIONS, mapTitle } from '../sim/maps.js';
 import { cfgWords, roomGame, type CfgOverrides, type RoomGame } from '../menu/modes.js';
-import { NetSession } from '../net/session.js';
-import { APP_ID, API_KEY } from '../menu/rooms.js';
+import type { GameNet, NetFactory, TickData } from '../net/types.js';
+import type { ArrrNet } from '../net/arrr.js';
 import { Input, MAX_PITCH } from '../input/input.js';
 import { TouchControls, initTouchMode, onTouchMode, touchMode, type TouchFrame } from '../input/touch.js';
 import { TicRing } from './ring.js';
@@ -60,7 +60,6 @@ import { parseMap, SPRITE_NAMES, type Wad } from '../wad/index.js';
 import { indieProgress, indieScore } from '../platform/indie.js';
 import type { RenderEvent, RenderFrame, RenderMobj, RenderSector } from '../render/types.js';
 
-const { renderTimes } = lockstep;
 const FRAC = 1 / 65536;
 const BAM = (2 * Math.PI) / 4294967296;
 /** A body that moved more than this in one tic teleported (DESIGN: 64 units). */
@@ -90,6 +89,8 @@ export interface GameOptions {
   hud: HTMLElement;
   /** timing overrides for the world config (tests; honoured offline only) */
   overrides?: CfgOverrides;
+  /** The network (default: arrr-network, src/net/arrr.ts); moddio/net.ts plays on modd.io. */
+  net?: NetFactory;
 }
 
 /** mobjtype_t of the two bosses (DESIGN.md "Random bosses"). */
@@ -219,8 +220,8 @@ export class Game {
 
   onLeave: (() => void) | null = null;
 
-  readonly id: string;
-  readonly net: NetSession;
+  id: string;
+  readonly net: GameNet;
   readonly app: DoomApp;
   private readonly input: Input;
   /** the on-screen controls (phones, tablets; hidden while a mouse or keys are used) */
@@ -334,19 +335,27 @@ export class Game {
     const overrides = opts.offline ? opts.overrides : undefined;
     if (overrides?.slots) game.slots = Math.min(game.slots, overrides.slots);
     const app = createDoomApp(sim, { slots: game.slots, cfg: (seed) => cfgWords(game, mapIds, seed, overrides, sim.version >= 9) });
-    const g = new Game(opts, wad, app, game);
+    // arrr-network only where it is used: on modd.io's sandboxed page it is not even loaded
+    const Arrr = opts.net ? null : (await import('../net/arrr.js')).ArrrNet;
+    const g = new Game(opts, wad, app, game, Arrr);
     try {
       await g.net.start();
     } catch (err) {
       g.dispose();
       throw err;
     }
+    // a transport that is told who we are (modd.io's ticket) names us only now
+    if (g.net.playerId && g.net.playerId !== g.id) {
+      g.names.set(g.net.playerId, g.names.get(g.id) ?? opts.name);
+      g.colors.set(g.net.playerId, g.colors.get(g.id) ?? clampColor(opts.color));
+      g.id = g.net.playerId;
+    }
     progress('Ready', 1);
     g.loop();
     return g;
   }
 
-  private constructor(private readonly opts: GameOptions, private readonly wad: Wad, app: DoomApp, readonly game: RoomGame) {
+  private constructor(private readonly opts: GameOptions, private readonly wad: Wad, app: DoomApp, readonly game: RoomGame, Arrr: typeof ArrrNet | null) {
     this.app = app;
     this.id = playerId(opts.identity);
     this.names.set(this.id, opts.name);
@@ -414,22 +423,22 @@ export class Game {
       eventCount: 0,
     };
 
-    this.net = new NetSession({
+    const hooks = {
       app,
+      makeInput: (frame?: number) => this.makeInput(frame),
+      onConfirmedTick: (d: TickData, f: number) => this.onConfirmed(d, f),
+      onPredictedTick: (d: TickData, f: number) => this.onPredicted(d, f),
+    };
+    this.net = opts.net ? opts.net(hooks) : new Arrr!({
       room: opts.room,
-      appId: APP_ID,
-      apiKey: API_KEY,
-      centralServiceUrl: opts.central,
+      central: opts.central,
       nodeUrl: opts.nodeUrl,
       playerId: this.id,
       playerName: opts.name,
       ...(opts.identity ? { identity: opts.identity } : {}),
       offline: opts.offline,
       snapshotEvery: SNAPSHOT_EVERY,
-      makeInput: (ctx) => this.makeInput(ctx),
-      onConfirmedTick: (s, f) => this.onConfirmed(s, f),
-      onPredictedTick: (s, f) => this.onPredicted(s, f),
-    });
+    }, hooks);
     this.net.onAppMessage = (player, data) => this.onAppMessage(player, data);
     this.net.onJoin = (player, name) => {
       if (!this.names.has(player)) this.names.set(player, cleanName(name) || 'Player');
@@ -442,38 +451,38 @@ export class Game {
 
   // ------------------------------------------------------------------ the stream
 
-  private makeInput(ctx?: lockstep.SimContext): unknown {
+  private makeInput(frame?: number): Cmd {
     const cmd = this.input.cmd();
-    if (ctx) {
-      this.sentAngle.set(ctx.frame, cmd.angle);
-      if (this.sentAngle.size > 256) for (const k of this.sentAngle.keys()) { if (k < ctx.frame - 200) this.sentAngle.delete(k); else break; }
+    if (frame !== undefined) {
+      this.sentAngle.set(frame, cmd.angle);
+      if (this.sentAngle.size > 256) for (const k of this.sentAngle.keys()) { if (k < frame - 200) this.sentAngle.delete(k); else break; }
     }
-    return encodeCmd(cmd);
+    return cmd;
   }
 
-  private onConfirmed(s: DoomState, f: number): void {
-    const sim = this.app.sim;
+  private onConfirmed(s: TickData, f: number): void {
     const slot = s.ids.indexOf(this.id);
     this.mySlot = slot;
+    if (s.names) for (const id in s.names) this.names.set(id, cleanName(s.names[id]) || 'Player');
     const snap: Snap = {
-      mobjs: sim.mobjs(s.h),
-      rows: sim.players(s.h),
-      sectors: sim.sectors(s.h),
-      me: slot >= 0 ? sim.player(s.h, slot) : null,
-      match: sim.match(s.h),
+      mobjs: s.mobjs(),
+      rows: s.rows(),
+      sectors: s.sectors(),
+      me: slot >= 0 ? s.player(slot) : null,
+      match: s.match(),
       mySlot: slot,
       ids: s.ids.slice(),
     };
     const prevSnap = this.confirmed.get(f - 1);
     this.confirmed.record(f, snap);
     if (snap.me && prevSnap) this.claimMissiles(snap.mobjs, missileIds(prevSnap.mobjs), snap.me);
-    if (!this.lines) this.lines = sim.lines(s.h);
+    if (!this.lines) this.lines = s.lines();
     if (f <= this.lastEventFrame) return;
     this.lastEventFrame = f;
     const ev = s.ev;
     let switched = false;
     // A catch-up replays history: its frames happened before we were here.
-    const live = !this.net.lockstep.catchup.active;
+    const live = !this.net.catchingUp;
     for (let i = 0; i < ev.length; i += EVENT_WORDS) {
       const kind = ev[i];
       if (kind === EV_SWITCH || kind === EV_MAP_CHANGE) switched = true;
@@ -481,17 +490,18 @@ export class Game {
       this.pushEvent(ev, i);
       this.confirmedEvent(ev, i, snap);
     }
-    if (switched) this.lines = sim.lines(s.h);
+    if (switched || s.carriesLines) { const li = s.lines(); if (li) this.lines = li; }
   }
 
-  private onPredicted(s: DoomState, f: number): void {
+  private onPredicted(s: TickData, f: number): void {
     const slot = s.ids.indexOf(this.id);
     if (slot < 0) return;
-    const pv = this.app.sim.player(s.h, slot);
+    const pv = s.player(slot);
+    if (!pv) return;
     this.selfRing.record(f, pv);
     this.recordOwnMissiles(s, f, pv);
     this.predictedAt = performance.now();
-    const sent = this.sentAngle.get(f);
+    const sent = s.sentAngle?.(slot) ?? this.sentAngle.get(f);
     if (sent !== undefined) this.yawOffset = ((pv[PV.angle] >>> 0) - ((sent << 16) >>> 0)) >>> 0;
     // Our own weapon, heard on the frame it was predicted - once, whatever a rollback replays.
     if (f > this.lastPredSoundFrame) {
@@ -519,14 +529,14 @@ export class Game {
   }
 
   /** The predicted world's copy of our projectiles at frame f (rows of MobjView). */
-  private recordOwnMissiles(s: DoomState, f: number, pv: Int32Array): void {
+  private recordOwnMissiles(s: TickData, f: number, pv: Int32Array): void {
     // nothing of ours in the air and no missile weapon up (claimMissiles' own test):
     // no need to copy the predicted world's mobjs (the phone budget, DESIGN.md "Mobile")
     // the buggy we drive is ours too: drawn from the prediction, like the camera riding it
     const vehicle = pv.length > PV.vehicle ? pv[PV.vehicle] : 0;
     this.ownVehicle = vehicle;
     if (!this.ownMissiles.size && !vehicle && (pv[PV.ready] < 4 || pv[PV.ready] > 6)) { this.predOwn.record(f, EMPTY); return; }
-    const mobjs = this.app.sim.mobjs(s.h);
+    const mobjs = s.mobjs();
     const cand = missileIds(mobjs);
     const conf = this.confirmed.get(f - 1);
     const prev = this.predCand.get(f - 1) ?? (conf ? missileIds(conf.mobjs) : null);
@@ -809,7 +819,7 @@ export class Game {
   private slotPing(slot: number, snap: Snap, now: number): number {
     const id = snap.ids[slot];
     if (!id) return botPing(this.opts.room, slot, now);
-    if (id === this.id) return Math.round(this.net.lockstep.roundTripMs ?? 0);
+    if (id === this.id) return Math.round(this.net.roundTripMs ?? 0);
     return this.pings.get(id) ?? 0;
   }
 
@@ -850,8 +860,7 @@ export class Game {
     tf.zoomOn = this.input.zooming;
     this.touch.frame(tf);
 
-    const v = this.net.lockstep.view(now);
-    const t = renderTimes(v);
+    const t = this.net.view(now);
     const snapPair = t ? this.confirmed.pair(t.others) : null;
     if (!t || !snapPair) {
       this.hud.update({ pv: null, face: 0, color: 0, frags: 0, rank: 0, total: this.game.slots, timeLeft: 0, intermission: false, dead: false, respawnReady: false, killer: null, locked: this.input.locked, style: prefs().hud, net: this.net.statusText === 'Connected' || this.net.statusText === 'Offline' ? 'Joining…' : this.net.statusText }, now);
@@ -1155,14 +1164,14 @@ export class Game {
 
   /** Name/colour now and then, and when someone new arrives; our latency every 3 s. */
   private chatter(now: number): void {
-    if (!this.net.lockstep.connected) return;
+    if (!this.net.connected || !this.net.appMessages) return;
     if (now >= this.helloAt) {
       const p = prefs();
       if (this.net.sendAppMessage({ n: this.names.get(this.id) ?? p.name, col: this.colors.get(this.id) ?? p.color })) this.helloAt = now + 15000;
     }
     if (now >= this.pingAt) {
       this.pingAt = now + 3000;
-      const rtt = this.net.lockstep.roundTripMs;
+      const rtt = this.net.roundTripMs;
       if (rtt !== null && !this.net.offline) this.net.sendAppMessage({ ping: Math.round(rtt) });
     }
   }
@@ -1189,6 +1198,8 @@ export class Game {
   }
 
   private openChat(): void {
+    // on modd.io the chat is the platform's, beside the game
+    if (!this.net.appMessages) return;
     this.input.setEnabled(false);
     this.hud.openChat((text) => { this.net.sendAppMessage({ say: text }); }, () => {
       if (this.pause.open) return;
@@ -1266,7 +1277,7 @@ export class Game {
     const snap = this.confirmed.latest();
     const pv = snap?.me ?? null;
     return {
-      ...s, slot: this.mySlot, frame: this.net.lockstep.frame,
+      ...s, slot: this.mySlot, frame: this.net.frame,
       pos: pv ? [pv[PV.x] >> 16, pv[PV.y] >> 16, pv[PV.z] >> 16] : null,
       health: pv?.[PV.health] ?? null, frags: snap && this.mySlot >= 0 ? snap.rows[this.mySlot * ROW_WORDS + R_FRAGS] : null,
       humans: snap ? snap.ids.filter(Boolean).length : 0,
@@ -1398,8 +1409,8 @@ export class Game {
     const snap = this.confirmed.latest();
     let frags = 0;
     if (snap) for (let s = 0; s < snap.rows.length / ROW_WORDS; s++) frags += snap.rows[s * ROW_WORDS + R_FRAGS];
-    const frame = this.net.lockstep.frame;
-    return { frame, frags, hash: this.net.lockstep.world.hashAt(frame - 2) };
+    const frame = this.net.frame;
+    return { frame, frags, hash: this.net.hashAt(frame - 2) };
   }
 
   savePlayer(name: string, color: number): void {

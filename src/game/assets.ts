@@ -10,7 +10,10 @@ import { Wad, isArtLump, loadWad as openWad } from '../wad/index.js';
 import { mapPwad } from '../sim/pwad.js';
 import { ROTATIONS, checkIndex, type RotationKey } from '../sim/maps.js';
 
-const base = (): string => (import.meta.env?.BASE_URL ?? './');
+let baseOverride: string | null = null;
+const base = (): string => baseOverride ?? (import.meta.env?.BASE_URL ?? './');
+/** Where the game's files are, relative to the page (modd.io serves them under assets/). */
+export function setAssetBase(url: string): void { baseOverride = url; }
 
 let wadP: Promise<Wad> | null = null;
 let baseBytes: Uint8Array | null = null;

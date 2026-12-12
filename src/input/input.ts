@@ -83,6 +83,18 @@ export class Input {
    */
   private touch = false;
   private touchActive = false;
+  /**
+   * Soft look: the page may not lock the pointer (modd.io's sandboxed game frame has no
+   * allow-pointer-lock). Then a click starts play without a lock: the cursor is hidden
+   * over the view, mouse movement turns as it would locked, and holding the cursor at a
+   * side edge keeps turning (it cannot leave the window to turn further). Esc pauses.
+   * `Input.softLook = true` starts in it; a refused lock switches to it.
+   */
+  static softLook = false;
+  private soft = Input.softLook;
+  private softActive = false;
+  /** where the cursor is across the view, 0..1 (soft look's edge turning) */
+  private cursorX = 0.5;
   /** we asked for fullscreen this match: leaving it is the menu key, like losing the lock */
   private wantFullscreen = false;
   /** the touch stick: -1..1 forward / right, already shaped (dead zone, curve) */
@@ -100,6 +112,8 @@ export class Input {
     this.on(document, 'visibilitychange', () => { if (document.hidden) this.releaseAll(); });
     // the right button is the scope: no context menu over the game
     this.on(target, 'contextmenu', (e) => e.preventDefault());
+    // an opaque-origin (sandboxed) frame that refuses the lock: soft look instead
+    this.on(document, 'pointerlockerror', () => { if (!this.touch && window.origin === 'null') this.goSoft(); });
     this.on(document, 'pointerlockchange', () => {
       if (this.touch) return;
       // Esc under pointer lock is eaten by the browser: losing the lock IS the menu key.
@@ -116,7 +130,15 @@ export class Input {
   }
 
   /** Mouse: the pointer is locked to the view. Touch: the player tapped to play. */
-  get locked(): boolean { return this.touch ? this.touchActive : document.pointerLockElement === this.target; }
+  get locked(): boolean { return this.touch ? this.touchActive : this.soft ? this.softActive : document.pointerLockElement === this.target; }
+
+  /** Pointer lock is refused here: play on with soft look, started now (we were asked to lock). */
+  private goSoft(): void {
+    if (this.soft && this.softActive) return;
+    this.soft = true;
+    this.softActive = true;
+    this.target.style.cursor = 'none';
+  }
 
   /** Touch mode on or off (a hybrid device switches with the last input used). */
   setTouch(on: boolean): void {
@@ -146,16 +168,27 @@ export class Input {
       return;
     }
     if (this.locked) return;
+    if (this.soft) { this.goSoft(); return; }
     try {
       const p = (this.target.requestPointerLock as unknown as (o?: unknown) => Promise<void> | void).call(this.target, { unadjustedMovement: true });
       if (p && typeof (p as Promise<void>).catch === 'function') {
-        (p as Promise<void>).catch(() => { try { void this.target.requestPointerLock(); } catch { /* not allowed now */ } });
+        (p as Promise<void>).catch((err: unknown) => {
+          if (/sandbox/i.test(String((err as Error)?.message ?? err))) { this.goSoft(); return; }
+          try {
+            const q = this.target.requestPointerLock() as unknown as Promise<void> | void;
+            if (q && typeof (q as Promise<void>).catch === 'function') (q as Promise<void>).catch(() => this.goSoft());
+          } catch { this.goSoft(); }
+        });
       }
-    } catch { /* not allowed without a gesture */ }
+    } catch (err) {
+      // a sandboxed frame throws at once; anything else is "not allowed without a gesture"
+      if (/sandbox/i.test(String((err as Error)?.message ?? err))) this.goSoft();
+    }
   }
 
   unlock(): void {
     if (this.touch) { this.touchActive = false; return; }
+    if (this.soft) { this.softActive = false; this.target.style.cursor = ''; return; }
     if (this.locked) document.exitPointerLock();
   }
 
@@ -176,6 +209,11 @@ export class Input {
     if (!this.enabled) return;
     const turn = (this.held.has('turnleft') ? 1 : 0) - (this.held.has('turnright') ? 1 : 0);
     if (turn) this.yaw = wrap(this.yaw + turn * KEY_TURN_RATE * (this.held.has('walk') ? 0.5 : 1) * dt);
+    // soft look: the cursor held at a side edge keeps turning that way
+    if (this.soft && this.softActive && !this.touch) {
+      const edge = this.cursorX < 0.04 ? 1 : this.cursorX > 0.96 ? -1 : 0;
+      if (edge) this.yaw = wrap(this.yaw + edge * KEY_TURN_RATE * 0.8 * dt);
+    }
   }
 
   /** Set the view (a respawn faces the spawn point's angle). */
@@ -262,6 +300,10 @@ export class Input {
   }
 
   private onMouseMove(e: MouseEvent): void {
+    if (this.soft) {
+      const r = this.target.getBoundingClientRect();
+      if (r.width > 0) this.cursorX = (e.clientX - r.left) / r.width;
+    }
     if (!this.locked || !this.enabled) return;
     // 0.022° per count at sensitivity 1, like the Quake family; Doom players run hot, default 5.
     const k = (this.settings.sensitivity * 0.022 * Math.PI) / 180 * this.lookScale;

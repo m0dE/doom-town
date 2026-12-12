@@ -1,0 +1,8 @@
+{
+  "name": "doom-town",
+  "title": "Doom Town",
+  "sim": "sim.ts",
+  "client": "client/index.html",
+  "products": [],
+  "game": "doom-town-a41620"
+}
